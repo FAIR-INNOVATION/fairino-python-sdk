@@ -31,7 +31,7 @@ def TestServoJUDP():
     # robot = Robot.RPC('192.168.58.2')
     robot = Robot.RPC(
         '192.168.58.2',
-        tls_enable=True,
+        tls_enable=False,
         tls_cert_path=r"E:\certs"
     )
     robot.SetUDPCmdRpyCallback(callback)
@@ -45,7 +45,7 @@ def TestServoJUDP():
     print("MoveJ返回结果: {}".format(result))
     vel = 0.0
     acc = 0.0
-    cmdT = 0.02
+    cmdT = 0.015
     filterT = 0.0
     gain = 0.0
     flag = 0
@@ -75,7 +75,7 @@ def TestServoJUDP():
             # epos[0] += dt
             count -= 1
             # print("返回结果: {}".format(result))
-            time.sleep(0.02)
+            time.sleep(0.01)
         # result = robot.ServoMoveEnd(cmdType=0)
         # print("ServoMoveEnd返回结果: {}".format(result))
 
@@ -94,7 +94,7 @@ def TestServoJUDP():
             # epos[0] -= dt
             count -= 1
             # print("ServoJ返回结果: {}".format(result))
-            time.sleep(0.02)
+            time.sleep(0.01)
         # result = robot.ServoMoveEnd(cmdType=0)
         print("ServoMoveEnd返回结果: {}".format(result))
     robot.CloseRPC()

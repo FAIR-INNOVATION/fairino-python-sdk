@@ -1572,7 +1572,7 @@ _ip_states: Dict[str, List[RobotState]] = {}
 """
 
 
-def SetRobotRealtimeStateConfig(states: List[RobotState], period: int = 500) -> int:
+def SetRobotRealtimeStateConfig(states: List[RobotState], period: int = 8) -> int:
     global DEFAULT_CNDE_STATES, DEFAULT_CNDE_PERIOD
 
     if not states:
@@ -1665,7 +1665,7 @@ def DeleteRobotRealtimeState(states: List[RobotState], ip: str = None) -> int:
 
 """   
     @brief  设置CNDE状态反馈周期（支持全局或IP隔离）
-    @param  [in] period: 数据周期(ms)，范围8-1000
+    @param  [in] period: 数据周期(ms)，范围4-1000
     @param  [in] ip: 可选，指定机器人IP（不提供则修改全局配置）
     @return 错误码 成功-0  失败-错误码
 """
@@ -1743,6 +1743,7 @@ class FRCNDEClient:
 
     def __init__(self, robot_state_pkg: RobotStatePkg, com_err_flag: list, ip: str = None, rpc=None):
         self._robot_state_pkg = robot_state_pkg
+        self._parse_lock = threading.Lock()
         self._sock_com_err = com_err_flag
         self._rpc = rpc  # RPC实例引用，用于断线时触发重连
         self._tcp_socket = None
@@ -2089,51 +2090,52 @@ class FRCNDEClient:
         解析CNDE状态数据
         根据配置的状态列表，按顺序解析数据并填充到结构体对应字段
         """
-        state_ptr_index = 0
-        data_len = len(data)
+        with self._parse_lock:
+            state_ptr_index = 0
+            data_len = len(data)
 
-        # print(f"\n[解析开始] 总数据长度: {data_len} 字节, 配置状态数: {len(self._config_states)}")
+            # print(f"\n[解析开始] 总数据长度: {data_len} 字节, 配置状态数: {len(self._config_states)}")
 
-        for idx, state in enumerate(self._config_states):
-            if state not in self._all_states:
-                print(f"  [{idx}] 状态 {state} 不在配置映射中，跳过")
-                continue
+            for idx, state in enumerate(self._config_states):
+                if state not in self._all_states:
+                    print(f"  [{idx}] 状态 {state} 不在配置映射中，跳过")
+                    continue
 
-            config_info = self._all_states[state]
-            cnde_name = config_info[0]
-            struct_field = config_info[1]
-            struct_type = config_info[2]  # Python结构体字段类型
-            cnde_type = config_info[3]  # CNDE发送的数据类型
+                config_info = self._all_states[state]
+                cnde_name = config_info[0]
+                struct_field = config_info[1]
+                struct_type = config_info[2]  # Python结构体字段类型
+                cnde_type = config_info[3]  # CNDE发送的数据类型
 
-            cnde_size = get_cnde_type_size(cnde_type)
-            # print(f"  [{idx}] {cnde_name}: field='{struct_field}', cnde_type='{cnde_type}', "
-            #   f"struct_type='{struct_type}', size={cnde_size}, offset={state_ptr_index}")
+                cnde_size = get_cnde_type_size(cnde_type)
+                # print(f"  [{idx}] {cnde_name}: field='{struct_field}', cnde_type='{cnde_type}', "
+                #   f"struct_type='{struct_type}', size={cnde_size}, offset={state_ptr_index}")
 
-            if cnde_size <= 0:
-                print(f"      错误: cnde_size <= 0")
-                continue
-            if state_ptr_index + cnde_size > data_len:
-                print(f"      错误: 数据不足 ({state_ptr_index} + {cnde_size} > {data_len})")
-                break
+                if cnde_size <= 0:
+                    print(f"      错误: cnde_size <= 0")
+                    continue
+                if state_ptr_index + cnde_size > data_len:
+                    print(f"      错误: 数据不足 ({state_ptr_index} + {cnde_size} > {data_len})")
+                    break
 
-            # 打印原始数据片段（前16字节或全部）
-            data_slice = data[state_ptr_index:state_ptr_index + cnde_size]
-            hex_preview = ' '.join(f'{b:02X}' for b in data_slice[:min(16, len(data_slice))])
-            if len(data_slice) > 16:
-                hex_preview += f" ... (共{len(data_slice)}字节)"
-            # print(f"      原始数据: {hex_preview}")
+                # 打印原始数据片段（前16字节或全部）
+                data_slice = data[state_ptr_index:state_ptr_index + cnde_size]
+                hex_preview = ' '.join(f'{b:02X}' for b in data_slice[:min(16, len(data_slice))])
+                if len(data_slice) > 16:
+                    hex_preview += f" ... (共{len(data_slice)}字节)"
+                # print(f"      原始数据: {hex_preview}")
 
-            try:
-                self._parse_and_set_field(data_slice, struct_field, cnde_type, struct_type, cnde_size)
-                state_ptr_index += cnde_size
-                # print(f"      解析完成，新偏移: {state_ptr_index}")
-            except Exception as e:
-                print(f"      解析失败: {e}")
-                import traceback
-                traceback.print_exc()
-                state_ptr_index += cnde_size
+                try:
+                    self._parse_and_set_field(data_slice, struct_field, cnde_type, struct_type, cnde_size)
+                    state_ptr_index += cnde_size
+                    # print(f"      解析完成，新偏移: {state_ptr_index}")
+                except Exception as e:
+                    print(f"      解析失败: {e}")
+                    import traceback
+                    traceback.print_exc()
+                    state_ptr_index += cnde_size
 
-        # print(f"[解析结束] 最终偏移: {state_ptr_index}/{data_len}")
+            # print(f"[解析结束] 最终偏移: {state_ptr_index}/{data_len}")
 
     def _parse_and_set_field(self, data: bytes, field_name: str, cnde_type: str, struct_type: str, cnde_size: int):
         """
@@ -2485,7 +2487,7 @@ class RPC():
 
         self.sock_cli_state = None
         self.robot_realstate_exit = False
-        self.robot_state_pkg = RobotStatePkg()
+        self._state_pkg_holder = RobotStatePkg()
 
         self.stop_event = threading.Event()
 
@@ -2499,7 +2501,7 @@ class RPC():
         # CNDE客户端（20005端口）- 完全取代20004端口功能
         print("使用20005 CNDE端口获取状态数据（已取代20004端口）")
         self._com_err_flag = [0]
-        self._cnde_client = FRCNDEClient(self.robot_state_pkg, self._com_err_flag, self.ip_address, self)
+        self._cnde_client = FRCNDEClient(self._state_pkg_holder, self._com_err_flag, self.ip_address, self)
         cnde_ok = False
         xmlrpc_ok = False
 
@@ -2597,6 +2599,37 @@ class RPC():
         print("[调试] RPC连接完全成功，is_connect = True")
 
         self.robot = xmlrpc.client.ServerProxy(link)
+
+    @property
+    def robot_state_pkg(self) -> RobotStatePkg:
+        """
+        返回当前机器人状态的一致快照。
+        读端在锁内做一次整结构体 memcpy，保证拿到的所有字段来自同一帧，
+        消除解析线程逐字段写入导致的数据撕裂。
+        """
+        cnde = getattr(self, '_cnde_client', None)
+        if cnde is None:
+            return self._state_pkg_holder
+        snap = RobotStatePkg()
+        with cnde._parse_lock:
+            ctypes.memmove(
+                ctypes.addressof(snap),
+                ctypes.addressof(cnde._robot_state_pkg),
+                ctypes.sizeof(cnde._robot_state_pkg),
+            )
+        return snap
+
+    @robot_state_pkg.setter
+    def robot_state_pkg(self, value):
+        """
+        兼容旧代码可能对 robot_state_pkg 赋值的情况：
+        更新占位对象，并同步到 CNDE 客户端的解析目标对象。
+        """
+        self._state_pkg_holder = value
+        cnde = getattr(self, '_cnde_client', None)
+        if cnde is not None:
+            with cnde._parse_lock:
+                cnde._robot_state_pkg = value
 
     def _init_tls_config(self, tls_enable, tls_cert_path):
         """
@@ -3192,7 +3225,7 @@ class RPC():
             time.sleep(0.1)
 
         error = 0
-        sdk = ["SDK:V2.3.2", "Robot:V4.0.2"]
+        sdk = ["SDK:V2.3.3", "Robot:V4.0.3"]
         return error, sdk
 
     """   
@@ -21108,3 +21141,305 @@ class RPC():
                 suckerEnable[i] = int(parS[i + 40])
             return error, forceSensorEnable, gripperEnable, IODeviceEnable, decHandEnable, suckerEnable
         return error, None, None, None, None, None
+
+    """
+    @brief 设置打磨工具使能状态
+    @param [in] state 0-不使能；1-使能
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingDeviceEnable(self, state):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        state = int(state)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingDeviceEnable(state)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 清除打磨工具错误
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingClearError(self):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingClearError()
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨工具力矩传感器清零
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingTorqueSensorReset(self):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingTorqueSensorReset()
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 设置目标速度
+    @param [in] vel 目标速度值（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetTargetVelocity(self, vel):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        vel = int(vel)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetTargetVelocity(vel)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 设置目标打磨接触力
+    @param [in] vel 目标打磨接触力（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetTargetTorque(self, vel):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        vel = int(vel)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetTargetTorque(vel)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 设置目标伸出距离
+    @param [in] pos 目标位置（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetTargetPosition(self, pos):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        pos = int(pos)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetTargetPosition(pos)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 设置控制模式
+    @param [in] mode 控制模式（透传，数值含义由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetOperationMode(self, mode):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        mode = int(mode)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetOperationMode(mode)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨头设置目标接触力
+    @param [in] value 目标接触力（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetTargetTouchForce(self, value):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        value = int(value)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetTargetTouchForce(value)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨头设置接触力至设定力过渡时间
+    @param [in] value 时间（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetTargetTouchTime(self, value):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        value = int(value)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetTargetTouchTime(value)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨头设置工件质量
+    @param [in] value 工件质量（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def PolishingSetWorkPieceWeight(self, value):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        value = int(value)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.PolishingSetWorkPieceWeight(value)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 设置当前打磨头类型
+    @param [in] polishType 打磨头类型 101-赛威德；102-大儒DFC；103-舒能EFC；104-法奥EFC-200
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def SetPolishType(self, polishType):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        polishType = int(polishType)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.SetPolishType(polishType)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨头设置位置限制
+    @param [in] minPos 最小位置限制（透传，单位由打磨头决定）
+    @param [in] maxPos 最大位置限制（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def SetPolishPosLimit(self, minPos, maxPos):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        minPos = int(minPos)
+        maxPos = int(maxPos)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.SetPolishPosLimit(minPos, maxPos)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 打磨头设置速度限制
+    @param [in] velLmt 速度限制（透传，单位由打磨头决定）
+    @return 错误码
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def SetPolishVelLimit(self, velLmt):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        velLmt = int(velLmt)
+        flag = True
+        while flag:
+            try:
+                error = self.robot.SetPolishVelLimit(velLmt)
+                flag = False
+            except socket.error as e:
+                flag = True
+        return error
+
+    """
+    @brief 获取打磨头实时状态反馈
+    @param [out] polishType 当前生效类型 101-赛威德 102-大儒DFC 103-舒能EFC 104-法奥EFC-200
+    @param [out] errorCode 打磨头错误码 0-无错误 其他-打磨头错误码
+    @param [out] actualTorque 当前反馈的打磨力矩（int16，单位由打磨头决定）
+    @param [out] actualPos 当前反馈的打磨位置（double，单位由打磨头决定）
+    @return 错误码, polishType, errorCode, actualTorque, actualPos
+    """
+
+    @log_call
+    @xmlrpc_timeout
+    def GetPolishingState(self):
+        while self.reconnect_flag:
+            time.sleep(0.1)
+        flag = True
+        while flag:
+            try:
+                _error = self.robot.GetPolishingState()
+                flag = False
+            except socket.error as e:
+                flag = True
+
+        error = _error[0]
+        if error == 0:
+            polishType = int(_error[1])
+            errorCode = int(_error[2])
+            actualTorque = int(_error[3])
+            actualPos = float(_error[4])
+            return error, polishType, errorCode, actualTorque, actualPos
+        return error, None, None, None, None
